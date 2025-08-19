@@ -1,0 +1,244 @@
+!pip install pandas reportlab openpyxl
+
+from google.colab import files
+import pandas as pd
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, PageBreak
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from datetime import datetime, date
+import os
+import shutil
+import re
+
+print("📂 Faça upload da logo (.png)")
+uploaded = files.upload()
+
+print("📂 Faça upload da planilha (.xlsx)")
+uploaded = files.upload()
+
+
+# === CONFIGURAÇÕES GERAIS ===
+arquivo_excel = 'FOLHA_DE_PONTO_BASE_DE_DADOS.xlsx'
+arquivo_png = 'logo.png'
+pasta_saida = 'frequencia_gerada'
+
+if not os.path.exists(pasta_saida):
+    os.makedirs(pasta_saida)
+
+# === ENTRADAS DO USUÁRIO ===
+modo = input("Escolha uma opção:\n1 - Gerar Ponto Individual\n2 - Gerar por Setor\n3 - Gerar em Lote\n").strip()
+mes_input = input("Digite o mês e ano (mm/aaaa): ").strip()
+
+try:
+    num_mes, ano = map(int, mes_input.split("/"))
+    meses_portugues = {
+        1: 'JANEIRO', 2: 'FEVEREIRO', 3: 'MARÇO', 4: 'ABRIL',
+        5: 'MAIO', 6: 'JUNHO', 7: 'JULHO', 8: 'AGOSTO',
+        9: 'SETEMBRO', 10: 'OUTUBRO', 11: 'NOVEMBRO', 12: 'DEZEMBRO'
+    }
+    mes_texto = meses_portugues.get(num_mes, "Mês Inválido")
+except:
+    print("Formato inválido. Use mm/aaaa.")
+    exit()
+
+# === LEITURA DAS PLANILHAS ===
+try:
+    xls = pd.ExcelFile(arquivo_excel)
+    df_colab = xls.parse('COLABORADORES')
+    df_feriados = xls.parse('FERIADOS')
+except Exception as e:
+    print(f"Erro ao ler os arquivos: {e}")
+    exit()
+
+colunas_esperadas = ['SERVIDOR', 'MATRÍCULA', 'CARGO', 'SETOR']
+for col in colunas_esperadas:
+    if col not in df_colab.columns:
+        print(f"❌ A coluna obrigatória '{col}' está ausente na aba COLABORADORES.")
+        exit()
+
+# === FERIADOS DO MÊS ===
+df_feriados['DATA'] = pd.to_datetime(df_feriados['DATA']).dt.date
+feriados_mes = df_feriados[df_feriados['DATA'].apply(lambda d: d.month == num_mes and d.year == ano)]
+dict_feriados = dict(zip(feriados_mes['DATA'], feriados_mes['FERIADO']))
+
+# === CALCULA DIAS DO MÊS ===
+if num_mes == 12:
+    dias_no_mes = (date(ano + 1, 1, 1) - date(ano, 12, 1)).days
+else:
+    dias_no_mes = (date(ano, num_mes + 1, 1) - date(ano, num_mes, 1)).days
+
+# === FUNÇÃO PARA TABELA DE FREQUÊNCIA ===
+def montar_dados_ponto(cargo):
+    estilo_obs = ParagraphStyle('obs', fontSize=7.5, leading=10, alignment=TA_CENTER)
+    data = [['DIA', 'ENTRADA', 'SAÍDA', 'ASSINATURA', 'ENTRADA', 'SAÍDA', 'ASSINATURA', 'OBSERVAÇÃO']]
+
+    for dia in range(1, dias_no_mes + 1):
+        data_atual = date(ano, num_mes, dia)
+        dia_semana = data_atual.weekday()  # 0=segunda ... 6=domingo
+        observacao = ''
+        marcar_tracos = False
+
+        if data_atual in dict_feriados:
+            observacao = dict_feriados[data_atual]
+            marcar_tracos = True
+        elif dia_semana == 5:
+            observacao = 'SÁBADO'
+            marcar_tracos = True
+        elif dia_semana == 6:
+            observacao = 'DOMINGO'
+            marcar_tracos = True
+
+        if marcar_tracos and cargo.strip().lower() != 'portaria':
+            linha = [f"{dia:02d}", "----", "----", "----", "----", "----", "----"]
+        else:
+            linha = [f"{dia:02d}", " ", " ", " ", " ", " ", " "]
+
+        obs_formatado = Paragraph(observacao, estilo_obs)
+        linha.append(obs_formatado)
+        data.append(linha)
+
+    return data
+
+# === FUNÇÃO PARA CRIAR A PÁGINA DE UM SERVIDOR ===
+def montar_story_servidor(servidor):
+    nome = servidor['SERVIDOR']
+    nome_social = None
+    if nome.strip().upper() == "NOME_SERVIDOR":
+        nome_social = "NOME_SERVIDOR"
+    matricula = str(servidor['MATRÍCULA'])
+    cargo = servidor['CARGO']
+    setor = servidor['SETOR']
+
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='CabecalhoGrande', parent=styles['Title'], fontSize=9.5, alignment=TA_CENTER, leading=5))
+    styles.add(ParagraphStyle(name='Subcabecalho', parent=styles['Heading2'], fontSize=9.5, alignment=TA_CENTER, leading=5))
+    styles.add(ParagraphStyle(name='texto', parent=styles['Normal'], fontSize=9.75))
+    styles.add(ParagraphStyle(name='texto_data_rodape', parent=styles['Normal'], fontSize=10, alignment=TA_CENTER))
+    styles.add(ParagraphStyle(name='separador_cabecalho', parent=styles['Normal'], fontSize=10, alignment=TA_CENTER))
+
+    espaco = "&nbsp;" * 10
+    story = []
+
+    try:
+        imagem = Image(arquivo_png, width=30, height=30)
+        imagem.hAlign = 'CENTER'
+        story.append(imagem)
+        story.append(Spacer(1, 5))
+    except:
+        pass
+
+    story.append(Paragraph("<b>GOVERNO DO ESTADO DE </b>", styles['CabecalhoGrande']))
+    story.append(Paragraph("SECRETARIA DE ESTADO DE ", styles['Subcabecalho']))
+    story.append(Spacer(1, 5))
+    story.append(Paragraph("_____________________________________________________________________________________________", styles['separador_cabecalho']))
+    story.append(Spacer(1, 8))
+
+    story.append(Paragraph(f"<b>NOME DO SERVIDOR:</b> {nome} {espaco} <b>MATRÍCULA:</b> {matricula}", styles['texto']))
+    if nome_social:
+        story.append(Paragraph(f"<b>NOME SOCIAL:</b> {nome_social}", styles['texto']))
+    story.append(Paragraph(f"<b>CARGO:</b> {cargo}", styles['texto']))
+    story.append(Paragraph(f"<b>SETOR:</b> {setor}", styles['texto']))
+    story.append(Paragraph(f"<b>MÊS/ANO:</b> {mes_texto}/{ano}", styles['texto']))
+    story.append(Spacer(1, 8))
+
+    dados = montar_dados_ponto(cargo)
+    tabela = Table(dados, colWidths=[25, 48, 48, 100, 48, 48, 100, 100])
+    tabela.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 1, colors.black),
+        ('BACKGROUND', (0, 0), (-1, 0), colors.lightgrey),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica')
+    ]))
+
+    story.append(tabela)
+    story.append(Spacer(1, 15))
+    story.append(Paragraph(f"NOME_DA_CIDADE, _____ de {mes_texto} de {ano}", styles['texto_data_rodape']))
+    story.append(Spacer(1, 15))
+    story.append(Table([
+        ["________________________________________", "________________________________________"],
+        ["ASSINATURA DO SERVIDOR", "ASSINATURA DO SUPERIOR"]
+    ], colWidths=[240, 240], style=TableStyle([
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('FONTSIZE', (0, 0), (-1, -1), 9),
+    ])))
+
+    return story
+
+# === MODO 1: UM SERVIDOR ===
+if modo == '1':
+    servidores_disponiveis = sorted(df_colab['SERVIDOR'].dropna().unique())
+    print("\n📌 Servidores disponíveis:")
+    for s in servidores_disponiveis:
+        print(f" - {s}")
+    while True:
+        nome = input("\nDigite o nome completo do servidor (como está na planilha): ").strip().upper()
+        resultado = df_colab[df_colab['SERVIDOR'].str.upper().str.strip() == nome]
+        if resultado.empty:
+            print(f"❌ Servidor '{nome}' não encontrado. Tente novamente.")
+        else:
+            story = montar_story_servidor(resultado.iloc[0])
+            nome_limpo = re.sub(r'[\\/*?:"<>|]', "_", nome)
+            nome_pdf = os.path.join(pasta_saida, f"{nome_limpo}_{mes_texto}_{ano}.pdf")
+            doc = SimpleDocTemplate(nome_pdf, pagesize=A4, topMargin=2*mm, bottomMargin=2*mm, leftMargin=10*mm, rightMargin=10*mm)
+            doc.build(story)
+            print(f"✅ PDF gerado: {nome_pdf}")
+            break
+
+# === MODO 2: POR SETOR ===
+elif modo == '2':
+    setores_disponiveis = sorted(df_colab['SETOR'].dropna().unique())
+    print("\n📌 Setores disponíveis:")
+    for s in setores_disponiveis:
+        print(f" - {s}")
+    while True:
+        setor = input("\nDigite o nome do setor (como está na planilha): ").strip().upper()
+        resultado = df_colab[df_colab['SETOR'].str.upper().str.strip() == setor]
+        if resultado.empty:
+            print(f"❌ Nenhum servidor encontrado no setor '{setor}'. Tente novamente.")
+        else:
+            story_geral = []
+            for _, row in resultado.iterrows():
+                story_geral += montar_story_servidor(row)
+                story_geral.append(PageBreak())
+            nome_pdf = os.path.join(pasta_saida, f"Frequencia_{setor}_{mes_texto}_{ano}.pdf")
+            doc = SimpleDocTemplate(nome_pdf, pagesize=A4, topMargin=2*mm, bottomMargin=2*mm, leftMargin=10*mm, rightMargin=10*mm)
+            doc.build(story_geral)
+            print(f"✅ PDF único do setor '{setor}' gerado: {nome_pdf}")
+            break
+
+# === MODO 3: SETORES EM LOTE ===
+elif modo == '3':
+    print("\n⏳ Gerando frequência de todos os servidores em um único PDF, organizado por setor...")
+    story_geral = []
+    styles = getSampleStyleSheet()
+    df_ordenado = df_colab.sort_values(by=["SETOR", "SERVIDOR"])  
+
+    setores_ignorar = ["NOME_DO_SETOR", "NOME_DO_SETOR"]
+
+    for setor, grupo in df_ordenado.groupby("SETOR"):
+        if setor.strip().upper() in setores_ignorar:
+            print(f"⏩ Pulando setor: {setor}")
+            continue
+
+        for _, linha in grupo.iterrows():
+            story_geral += montar_story_servidor(linha)
+            story_geral.append(PageBreak())
+
+    nome_pdf_unico = os.path.join(pasta_saida, f"Frequencias_TODOS_{mes_texto}_{ano}.pdf")
+    doc = SimpleDocTemplate(nome_pdf_unico, pagesize=A4, topMargin=2*mm, bottomMargin=2*mm, leftMargin=10*mm, rightMargin=10*mm)
+    doc.build(story_geral)
+    print(f"✅ PDF único com todos os servidores gerado: {nome_pdf_unico}")
+
+else:
+    print("❌ Opção inválida. Tente novamente.")
+    exit()
+
+# === COMPACTA OS PDFs GERADOS ===
+shutil.make_archive("frequencias_geradas", 'zip', pasta_saida)
+files.download("frequencias_geradas.zip")
